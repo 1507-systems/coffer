@@ -224,7 +224,7 @@ test_alert_cooldown_rejects_non_digits() {
 _alert_auth_header() {
     local file_topic="$1" env_topic="$2" tmp out
     tmp="$(mktemp -d)"
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/curl_args"\n' "$tmp" > "$tmp/curl"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/curl_args"; cat > "%s/curl_stdin"\n' "$tmp" "$tmp" > "$tmp/curl"
     cat > "$tmp/coffer" <<STUB
 #!/usr/bin/env bash
 source "${COFFER_ROOT}/lib/common.sh"
@@ -239,7 +239,9 @@ STUB
         source "'"${COFFER_ROOT}/lib/common.sh"'"
         coffer_ntfy_urgent "Coffer Error" "auth check"
     ' >/dev/null 2>&1 || true
-    out="$(command grep '^Authorization:' "$tmp/curl_args" 2>/dev/null || true)"
+    # Token must reach curl only via stdin config, never argv.
+    if command grep -q 'Bearer' "$tmp/curl_args" 2>/dev/null; then rm -rf "$tmp"; printf 'token-in-argv'; return; fi
+    out="$(sed -n 's/^header = "\(Authorization: .*\)"$/\1/p' "$tmp/curl_stdin" 2>/dev/null || true)"
     local leftover
     leftover="$(find "$tmp/home/.cache/coffer/alerts" -name 'in-alert.*' 2>/dev/null | wc -l | tr -d ' ')"
     rm -rf "$tmp"
