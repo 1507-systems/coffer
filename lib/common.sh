@@ -142,7 +142,9 @@ coffer_ntfy_urgent() {
     # The token goes ONLY to a trusted origin (see coffer_ntfy_token_allowed);
     # otherwise the alert is sent without it, so an inherited or misconfigured
     # COFFER_NTFY_TOPIC can never receive the token.
-    local -a auth=()
+    # The token is handed to curl as a config on stdin (-K -), never in argv,
+    # so it cannot be read with ps while the alert is being sent.
+    local auth_cfg=""
     if coffer_ntfy_token_allowed "$topic"; then
         local ntfy_token="" nonce=""
         nonce="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
@@ -152,16 +154,17 @@ coffer_ntfy_urgent() {
             rm -f "${state_dir}/in-alert.${nonce}" 2>/dev/null || true
         fi
         if [[ -n "$ntfy_token" ]]; then
-            auth=(-H "Authorization: Bearer ${ntfy_token}")
+            ntfy_token="${ntfy_token//\\/\\\\}"
+            ntfy_token="${ntfy_token//\"/\\\"}"
+            auth_cfg="header = \"Authorization: Bearer ${ntfy_token}\""
         fi
     fi
-    curl -s \
-        ${auth[@]+"${auth[@]}"} \
+    curl -s -K - \
         -H "Priority: urgent" \
         -H "Title: ${title} [${machine}]" \
         -H "Tags: lock,warning,${machine}" \
         -d "${body}" \
-        "${topic}" >/dev/null 2>&1 || true
+        "${topic}" >/dev/null 2>&1 <<< "${auth_cfg}" || true
 }
 
 # Print an error message, send an ntfy urgent notification, and exit 1.
