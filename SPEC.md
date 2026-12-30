@@ -620,6 +620,8 @@ Resolution order, evaluated at alert time:
 
 The publish token is fetched from the vault at `ntfy/token-pub-coffer` and attached as `Authorization: Bearer`. Neither the token nor the topic is ever written to this repo.
 
+**Threat-model limit:** the trust anchor is the `ntfy-topic` file under `COFFER_CONFIG_DIR` (default `~/.config/coffer`), and `COFFER_CONFIG_DIR` is itself read from the environment. A caller that controls the whole environment (not just `COFFER_NTFY_TOPIC`) can repoint the anchor. Anchoring to the account's home from the directory service is tracked as a follow-up.
+
 ```bash
 # ntfy notification pattern for all errors (topic supplied at runtime):
 curl -s -H "Priority: urgent" -H "Title: Coffer Error" -H "Tags: lock,warning" \

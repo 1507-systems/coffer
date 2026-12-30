@@ -271,21 +271,51 @@ test_ntfy_token_only_to_trusted_origin() {
     # topic (the trusted origin) and never to the env host; destination is
     # asserted in test_ntfy_env_topic_is_allowlisted.
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "https://evil.example/steal")"
-    assert_eq "Authorization: Bearer stub-token" "$h" "env topic on another host must not get the token" || return 1
-    # Look-alike host (userinfo / suffix tricks) gets nothing.
+    assert_eq "Authorization: Bearer stub-token" "$h" "foreign env topic falls back to the file topic with its token" || return 1
+    # Look-alike host (userinfo / suffix tricks) is ignored.
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "https://ntfy.example.test.evil.example/x")"
-    assert_eq "Authorization: Bearer stub-token" "$h" "suffix look-alike host must not get the token" || return 1
+    assert_eq "Authorization: Bearer stub-token" "$h" "suffix look-alike env topic falls back to the file topic" || return 1
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "https://ntfy.example.test@evil.example/x")"
-    assert_eq "Authorization: Bearer stub-token" "$h" "userinfo look-alike URL must not get the token" || return 1
+    assert_eq "Authorization: Bearer stub-token" "$h" "userinfo look-alike env topic falls back to the file topic" || return 1
     # Same host over plain http: refused.
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "http://ntfy.example.test/coffer")"
-    assert_eq "Authorization: Bearer stub-token" "$h" "http scheme must not get the token" || return 1
+    assert_eq "Authorization: Bearer stub-token" "$h" "http env topic falls back to the file topic" || return 1
     # Config file itself is http: nothing is trusted.
     h="$(_alert_auth_header "http://ntfy.example.test/coffer" "")"
     assert_eq "none" "$h" "an http config topic must not get the token" || return 1
     # No config file: an env-only topic never gets the token.
     h="$(_alert_auth_header "" "https://ntfy.example.test/coffer")"
     assert_eq "none" "$h" "env-only topic (no config file) must not get the token"
+}
+
+# The token gate itself, called directly (not via the env-topic fallback).
+test_ntfy_token_gate_direct() {
+    local tmp rc
+    tmp="$(mktemp -d)"
+    printf 'https://ntfy.example.test/coffer\n' > "$tmp/ntfy-topic"
+    rc=0; COFFER_CONFIG_DIR="$tmp" bash -c 'source "'"${COFFER_ROOT}/lib/common.sh"'"; coffer_ntfy_token_allowed https://evil.example/x' || rc=$?
+    [[ "$rc" != 0 ]] || { rm -rf "$tmp"; assert_eq "nonzero" "0" "token gate refuses a foreign origin"; return 1; }
+    rc=0; COFFER_CONFIG_DIR="$tmp" bash -c 'source "'"${COFFER_ROOT}/lib/common.sh"'"; coffer_ntfy_token_allowed https://ntfy.example.test/y' || rc=$?
+    rm -rf "$tmp"
+    assert_eq "0" "$rc" "token gate allows the trusted origin"
+}
+
+# curl must be told not to expand [] {} globs in the topic URL.
+test_ntfy_curl_globoff() {
+    local tmp g
+    tmp="$(mktemp -d)"; mkdir -p "$tmp/home/.config/coffer"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/curl_args"; cat >/dev/null\n' "$tmp" > "$tmp/curl"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/coffer"
+    chmod +x "$tmp/curl" "$tmp/coffer"
+    printf 'https://ntfy.example.test/coffer\n' > "$tmp/home/.config/coffer/ntfy-topic"
+    COFFER_NTFY_TOPIC='https://ntfy.example.test/x[1-500]' COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
+        export PATH="'"$tmp"':$PATH"
+        source "'"${COFFER_ROOT}/lib/common.sh"'"
+        coffer_ntfy_urgent "Coffer Error" "glob check"
+    ' >/dev/null 2>&1 || true
+    g="$(command grep -c '^-g$' "$tmp/curl_args" 2>/dev/null || true)"
+    rm -rf "$tmp"
+    assert_eq "1" "$g" "curl is called with -g (globoff)"
 }
 
 # Run one alert with a stub curl and print the URL curl was asked to post to
@@ -2831,6 +2861,8 @@ main() {
     run_test test_alert_cooldown_rejects_non_digits
     run_test test_ntfy_token_only_to_trusted_origin
     run_test test_ntfy_env_topic_is_allowlisted
+    run_test test_ntfy_token_gate_direct
+    run_test test_ntfy_curl_globoff
     run_test test_alert_cooldown_zero_disables_dedup
     run_test test_alert_cooldown_dedups
     run_test test_no_topic_configured_sends_nothing

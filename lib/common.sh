@@ -176,7 +176,8 @@ coffer_ntfy_urgent() {
             auth_cfg="header = \"Authorization: Bearer ${ntfy_token}\""
         fi
     fi
-    curl -s -K - \
+    # -g: no URL globbing, so a topic like https://host/x[1-500] is one POST.
+    curl -s -g -K - \
         -H "Priority: urgent" \
         -H "Title: ${title} [${machine}]" \
         -H "Tags: lock,warning,${machine}" \
