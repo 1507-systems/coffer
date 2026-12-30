@@ -9,7 +9,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: 1507-systems/coffer/.github/workflows/cortex-close-shared.yml@a1013a995846e73e921548b41cc24eb5a2509f7e
+    uses: 1507-systems/coffer/.github/workflows/cortex-close-shared.yml@52781a857d43b02b407bc853b99927bcfff6d054
     with:
       # Self-hosted when the repo sets RUNNER_LABEL (private repos);
       # GitHub-hosted otherwise (free for public repos).
