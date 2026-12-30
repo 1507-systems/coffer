@@ -128,6 +128,14 @@ teardown_test_env() {
     fi
 }
 
+# Give a test HOME ($1/home) a trusted https config-file ntfy topic, so alert
+# tests reach curl without relying on an inherited COFFER_NTFY_TOPIC (which
+# coffer ignores unless it matches the config-file origin).
+_use_test_topic() {
+    mkdir -p "$1/home/.config/coffer"
+    printf 'https://ntfy.example.test/coffer\n' > "$1/home/.config/coffer/ntfy-topic"
+}
+
 # --- Common helper tests ---
 
 test_die_exits_nonzero() {
@@ -179,7 +187,8 @@ test_inherited_in_alert_is_not_trusted() {
         printf '#!/usr/bin/env bash\nprintf x >> "%s"\n' "$count" > "$tmp/curl"
         printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/coffer"
         chmod +x "$tmp/curl" "$tmp/coffer"
-        COFFER_NTFY_TOPIC="http://localhost:1/fake" HOME="$tmp/home" COFFER_IN_ALERT="$v" bash -c '
+        _use_test_topic "$tmp"
+        COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" COFFER_IN_ALERT="$v" bash -c '
             export PATH="'"$tmp"':$PATH"
             mkdir -p "$HOME"
             source "'"${COFFER_ROOT}/lib/common.sh"'"
@@ -202,7 +211,8 @@ test_alert_cooldown_rejects_non_digits() {
     printf '#!/usr/bin/env bash\nprintf x >> "%s"\n' "$count" > "$tmp/curl"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/coffer"
     chmod +x "$tmp/curl" "$tmp/coffer"
-    COFFER_NTFY_TOPIC="http://localhost:1/fake" HOME="$tmp/home" \
+    _use_test_topic "$tmp"
+    COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" \
     COFFER_ALERT_COOLDOWN='a[$(touch '"$tmp"'/pwned)]' bash -c '
         export PATH="'"$tmp"':$PATH"
         mkdir -p "$HOME"
@@ -257,23 +267,85 @@ test_ntfy_token_only_to_trusted_origin() {
     # Env topic on the same origin: still allowed.
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "https://NTFY.example.test/other")"
     assert_eq "Authorization: Bearer stub-token" "$h" "same-origin env topic keeps the token" || return 1
-    # Env topic on another host: alert goes out with no token.
+    # A rejected env topic is ignored, so the alert goes to the config-file
+    # topic (the trusted origin) and never to the env host; destination is
+    # asserted in test_ntfy_env_topic_is_allowlisted.
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "https://evil.example/steal")"
-    assert_eq "none" "$h" "env topic on another host must not get the token" || return 1
+    assert_eq "Authorization: Bearer stub-token" "$h" "env topic on another host must not get the token" || return 1
     # Look-alike host (userinfo / suffix tricks) gets nothing.
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "https://ntfy.example.test.evil.example/x")"
-    assert_eq "none" "$h" "suffix look-alike host must not get the token" || return 1
+    assert_eq "Authorization: Bearer stub-token" "$h" "suffix look-alike host must not get the token" || return 1
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "https://ntfy.example.test@evil.example/x")"
-    assert_eq "none" "$h" "userinfo look-alike URL must not get the token" || return 1
+    assert_eq "Authorization: Bearer stub-token" "$h" "userinfo look-alike URL must not get the token" || return 1
     # Same host over plain http: refused.
     h="$(_alert_auth_header "https://ntfy.example.test/coffer" "http://ntfy.example.test/coffer")"
-    assert_eq "none" "$h" "http scheme must not get the token" || return 1
+    assert_eq "Authorization: Bearer stub-token" "$h" "http scheme must not get the token" || return 1
     # Config file itself is http: nothing is trusted.
     h="$(_alert_auth_header "http://ntfy.example.test/coffer" "")"
     assert_eq "none" "$h" "an http config topic must not get the token" || return 1
     # No config file: an env-only topic never gets the token.
     h="$(_alert_auth_header "" "https://ntfy.example.test/coffer")"
     assert_eq "none" "$h" "env-only topic (no config file) must not get the token"
+}
+
+# Run one alert with a stub curl and print the URL curl was asked to post to
+# ("none" when curl was never called). Args: config-file topic ("" for no
+# file), COFFER_NTFY_TOPIC.
+_alert_target_url() {
+    local file_topic="$1" env_topic="$2" tmp out
+    tmp="$(mktemp -d)"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/curl_args"; cat >/dev/null\n' "$tmp" > "$tmp/curl"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/coffer"
+    chmod +x "$tmp/curl" "$tmp/coffer"
+    mkdir -p "$tmp/home/.config/coffer"
+    [[ -n "$file_topic" ]] && printf '%s\n' "$file_topic" > "$tmp/home/.config/coffer/ntfy-topic"
+    COFFER_NTFY_TOPIC="$env_topic" COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
+        export PATH="'"$tmp"':$PATH"
+        source "'"${COFFER_ROOT}/lib/common.sh"'"
+        coffer_ntfy_urgent "Coffer Error" "target check"
+    ' >/dev/null 2>&1 || true
+    out="$(tail -n 1 "$tmp/curl_args" 2>/dev/null || true)"
+    rm -rf "$tmp"
+    printf '%s' "${out:-none}"
+}
+
+test_ntfy_env_topic_is_allowlisted() {
+    local t="https://ntfy.example.test/coffer" u
+    u="$(_alert_target_url "$t" "")"
+    assert_eq "$t" "$u" "config-file topic is used" || return 1
+    u="$(_alert_target_url "$t" "https://NTFY.example.test/other")"
+    assert_eq "https://NTFY.example.test/other" "$u" "same-origin env topic is honoured" || return 1
+    u="$(_alert_target_url "$t" "https://evil.example/steal")"
+    assert_eq "$t" "$u" "foreign-host env topic must be ignored" || return 1
+    u="$(_alert_target_url "$t" "https://ntfy.example.test@evil.example/x")"
+    assert_eq "$t" "$u" "userinfo look-alike env topic must be ignored" || return 1
+    u="$(_alert_target_url "$t" "http://ntfy.example.test/coffer")"
+    assert_eq "$t" "$u" "http env topic must be ignored" || return 1
+    u="$(_alert_target_url "" "https://ntfy.example.test/coffer")"
+    assert_eq "none" "$u" "env-only topic (no config file) must be ignored" || return 1
+    u="$(_alert_target_url "" "http://localhost:1/fake")"
+    assert_eq "none" "$u" "env-only http topic must be ignored"
+}
+
+test_alert_cooldown_zero_disables_dedup() {
+    # A valid integer is honoured: 0 means no suppression window.
+    local tmp count n
+    tmp="$(mktemp -d)"
+    count="$tmp/curl_calls"
+    : > "$count"
+    printf '#!/usr/bin/env bash\nprintf x >> "%s"\n' "$count" > "$tmp/curl"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/coffer"
+    chmod +x "$tmp/curl" "$tmp/coffer"
+    _use_test_topic "$tmp"
+    COFFER_ALERT_COOLDOWN=0 COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
+        export PATH="'"$tmp"':$PATH"
+        source "'"${COFFER_ROOT}/lib/common.sh"'"
+        coffer_ntfy_urgent "Coffer Error" "same body"
+        coffer_ntfy_urgent "Coffer Error" "same body"
+    ' >/dev/null 2>&1 || true
+    n="$(wc -c < "$count" | tr -d ' ')"
+    rm -rf "$tmp"
+    assert_eq "2" "$n" "COOLDOWN=0 must not suppress identical alerts"
 }
 
 test_alert_cooldown_dedups() {
@@ -287,7 +359,8 @@ test_alert_cooldown_dedups() {
     printf '#!/usr/bin/env bash\nprintf x >> "%s"\n' "$count" > "$tmp/curl"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/coffer"   # stub nested token fetch
     chmod +x "$tmp/curl" "$tmp/coffer"
-    COFFER_NTFY_TOPIC="http://localhost:1/fake" HOME="$tmp/home" bash -c '
+    _use_test_topic "$tmp"
+    COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
         export PATH="'"$tmp"':$PATH"
         mkdir -p "$HOME"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
@@ -2757,6 +2830,8 @@ main() {
     run_test test_inherited_in_alert_is_not_trusted
     run_test test_alert_cooldown_rejects_non_digits
     run_test test_ntfy_token_only_to_trusted_origin
+    run_test test_ntfy_env_topic_is_allowlisted
+    run_test test_alert_cooldown_zero_disables_dedup
     run_test test_alert_cooldown_dedups
     run_test test_no_topic_configured_sends_nothing
     run_test test_topic_read_from_config_file

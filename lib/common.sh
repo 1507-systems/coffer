@@ -6,9 +6,10 @@ set -euo pipefail
 # ntfy topic for urgent failure notifications. Deliberately EMPTY by default:
 # an ntfy topic URL is a bearer-style capability (whoever knows it reads every
 # alert, and can forge one on a server that allows anonymous writes), so it is
-# deployment data and never ships in this repository. Set it in the
-# environment, or write the URL to ${COFFER_CONFIG_DIR}/ntfy-topic. With
-# neither set, failures still print to stderr but push no notification.
+# deployment data and never ships in this repository. Write the https URL to
+# ${COFFER_CONFIG_DIR}/ntfy-topic; COFFER_NTFY_TOPIC may override it only with
+# an https URL on that file's origin (see coffer_ntfy_topic). With no topic,
+# failures still print to stderr but push no notification.
 COFFER_NTFY_TOPIC="${COFFER_NTFY_TOPIC:-}"
 
 # --- Alert-path recursion guard ---
@@ -44,19 +45,35 @@ coffer_machine_id() {
     printf '%s' "$machine_id"
 }
 
-# Resolve the ntfy topic URL: environment first, then the machine-local config
-# file. Resolved lazily rather than at source time because bin/coffer exports
+# Resolve the ntfy topic URL from the machine-local config file, with an
+# allowlisted environment override. Resolved lazily rather than at source time because bin/coffer exports
 # COFFER_CONFIG_DIR *after* it sources this file. Prints nothing when no topic
 # is configured, which callers read as "notifications are off".
+#
+# An inherited COFFER_NTFY_TOPIC is NOT trusted on its own: any caller can
+# export it to redirect every failure alert (hostnames, paths, error text) to
+# a server of its choosing. The environment value is honoured only when it is
+# https and on the same origin as an https topic in the machine-local config
+# file, which is the operator's allowlist (the file is the trust anchor, as for
+# the token in coffer_ntfy_token_allowed). Anything else is ignored with a
+# notice on stderr and the config-file topic is used; with no https config-file
+# topic there is no allowlist, so an env-only value is ignored entirely.
 coffer_ntfy_topic() {
-    if [[ -n "${COFFER_NTFY_TOPIC:-}" ]]; then
-        printf '%s' "${COFFER_NTFY_TOPIC}"
-        return 0
-    fi
     local topic_file="${COFFER_CONFIG_DIR:-${HOME}/.config/coffer}/ntfy-topic"
+    local file_topic="" env_topic="${COFFER_NTFY_TOPIC:-}" trusted="" origin=""
     if [[ -r "$topic_file" ]]; then
-        tr -d '[:space:]' < "$topic_file"
+        file_topic="$(tr -d '[:space:]' < "$topic_file")"
     fi
+    if [[ -n "$env_topic" ]]; then
+        trusted="$(coffer_url_origin "$file_topic")"
+        origin="$(coffer_url_origin "$env_topic")"
+        if [[ "$trusted" == https://* && "$origin" == "$trusted" ]]; then
+            printf '%s' "$env_topic"
+            return 0
+        fi
+        echo "coffer: ignoring COFFER_NTFY_TOPIC: not https on the origin of ${topic_file}" >&2
+    fi
+    printf '%s' "$file_topic"
 }
 
 # Print the scheme://host[:port] origin of an http(s) URL, or nothing.
@@ -96,7 +113,7 @@ coffer_ntfy_urgent() {
     local topic
     topic="$(coffer_ntfy_topic)"
     if [[ -z "$topic" ]]; then
-        echo "coffer: no ntfy topic configured (set COFFER_NTFY_TOPIC or ${COFFER_CONFIG_DIR:-${HOME}/.config/coffer}/ntfy-topic); alert not sent" >&2
+        echo "coffer: no ntfy topic configured (write the https URL to ${COFFER_CONFIG_DIR:-${HOME}/.config/coffer}/ntfy-topic); alert not sent" >&2
         return 0
     fi
 
