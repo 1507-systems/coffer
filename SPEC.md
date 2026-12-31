@@ -197,7 +197,7 @@ coffer/
 - `~/.config/coffer/.session-key` -- age private key (cleartext, mode 600, machine-local). Single source of truth for coffer's identity; see [Identity and Unlock Model](#identity-and-unlock-model).
 - `~/.config/coffer/public-key` -- age public key for this machine (used when registering as a recipient on the other machine). Not secret.
 - `~/.config/coffer/machine-name` -- plaintext file naming this machine, used for ntfy alert tagging.
-- `~/.config/coffer/ntfy-topic` -- optional plaintext file holding the ntfy topic URL for alerts. Machine-local and never committed; `COFFER_NTFY_TOPIC` overrides it.
+- `~/.config/coffer/ntfy-topic` -- optional plaintext file holding the ntfy topic URL for alerts. Machine-local and never committed. `COFFER_NTFY_TOPIC` overrides it only when it is https and on the same origin as an https topic in this file; otherwise it is ignored.
 
 ---
 
@@ -614,11 +614,13 @@ Resolution order, evaluated at alert time:
 
 | Source | Key | Precedence |
 |--------|-----|------------|
-| Environment | `COFFER_NTFY_TOPIC` | wins |
-| Machine-local file | `${COFFER_CONFIG_DIR}/ntfy-topic` | fallback |
-| Neither set | — | no notification; a line on stderr says so |
+| Machine-local file | `${COFFER_CONFIG_DIR}/ntfy-topic` | the trust anchor; used by default |
+| Environment | `COFFER_NTFY_TOPIC` | overrides the file only if https and same origin as an https file topic; otherwise ignored with a stderr notice |
+| Neither usable | — | no notification; a line on stderr says so |
 
 The publish token is fetched from the vault at `ntfy/token-pub-coffer` and attached as `Authorization: Bearer`. Neither the token nor the topic is ever written to this repo.
+
+**Threat-model limit:** the trust anchor is the `ntfy-topic` file under `COFFER_CONFIG_DIR` (default `~/.config/coffer`), and `COFFER_CONFIG_DIR` is itself read from the environment. A caller that controls the whole environment (not just `COFFER_NTFY_TOPIC`) can repoint the anchor. Anchoring to the account's home from the directory service is tracked as a follow-up.
 
 ```bash
 # ntfy notification pattern for all errors (topic supplied at runtime):
