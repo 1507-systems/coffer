@@ -1,0 +1,17 @@
+# gitleaks configuration: extend the default ruleset, plus one narrow allowlist.
+[extend]
+useDefault = true
+
+# False positive: generic-api-key matched the vault path "misc/geoapify" on a
+# mapping line whose key name ends in "Key". The value is a destination path in
+# the vault, not a credential. The file was removed from main in April 2026 and
+# only exists in history, so the entry is pinned to that exact commit, that
+# file, and that exact text. Nothing else is suppressed.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "vault path name in the removed mapping file, commit d49999e"
+condition = "AND"
+commits = ["d49999e21202c1d621cd283235f62de453b483a3"]
+paths = ['''config/keychain-mapping\.yaml''']
+regexes = ['''misc/geoapify''']
