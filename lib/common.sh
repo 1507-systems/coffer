@@ -7,7 +7,8 @@ set -euo pipefail
 # an ntfy topic URL is a bearer-style capability (whoever knows it reads every
 # alert, and can forge one on a server that allows anonymous writes), so it is
 # deployment data and never ships in this repository. Write the https URL to
-# ${COFFER_CONFIG_DIR}/ntfy-topic; COFFER_NTFY_TOPIC may override it only with
+# <account home>/.config/coffer/ntfy-topic (see coffer_anchor_dir; not
+# COFFER_CONFIG_DIR); COFFER_NTFY_TOPIC may override it only with
 # an https URL on that file's origin (see coffer_ntfy_topic). With no topic,
 # failures still print to stderr but push no notification.
 COFFER_NTFY_TOPIC="${COFFER_NTFY_TOPIC:-}"
@@ -45,6 +46,34 @@ coffer_machine_id() {
     printf '%s' "$machine_id"
 }
 
+# --- Trust anchor ---
+#
+# The ntfy-topic file is the operator's allowlist for where alerts (and the
+# bearer token) may go. Its location must not be chosen by the caller's
+# environment: COFFER_CONFIG_DIR and HOME are both inherited and both
+# spoofable, so neither is used here. The anchor is the account's home as the
+# directory service reports it (dscl on macOS, getent on Linux), with HOME only
+# as a last resort when neither tool can answer.
+# (Tests redefine _coffer_account_home after sourcing this file.)
+_coffer_account_home() {
+    local user home=""
+    user="$(id -un 2>/dev/null || true)"
+    if [[ -n "$user" ]]; then
+        if [[ -x /usr/bin/dscl ]]; then
+            home="$(/usr/bin/dscl . -read "/Users/${user}" NFSHomeDirectory 2>/dev/null | awk 'NR==1 {print $2}')"
+        elif command -v getent >/dev/null 2>&1; then
+            home="$(getent passwd "$user" 2>/dev/null | cut -d: -f6)"
+        fi
+    fi
+    [[ "$home" == /* ]] || home="${HOME:-}"
+    printf '%s' "$home"
+}
+
+# Directory holding the trust-anchor files (ntfy-topic). Not COFFER_CONFIG_DIR.
+coffer_anchor_dir() {
+    printf '%s/.config/coffer' "$(_coffer_account_home)"
+}
+
 # Resolve the ntfy topic URL from the machine-local config file, with an
 # allowlisted environment override. Resolved lazily rather than at source time because bin/coffer exports
 # COFFER_CONFIG_DIR *after* it sources this file. Prints nothing when no topic
@@ -59,7 +88,8 @@ coffer_machine_id() {
 # notice on stderr and the config-file topic is used; with no https config-file
 # topic there is no allowlist, so an env-only value is ignored entirely.
 coffer_ntfy_topic() {
-    local topic_file="${COFFER_CONFIG_DIR:-${HOME}/.config/coffer}/ntfy-topic"
+    local topic_file
+    topic_file="$(coffer_anchor_dir)/ntfy-topic"
     local file_topic="" env_topic="${COFFER_NTFY_TOPIC:-}" trusted="" origin=""
     if [[ -r "$topic_file" ]]; then
         file_topic="$(tr -d '[:space:]' < "$topic_file")"
@@ -87,12 +117,12 @@ coffer_url_origin() {
 # Decide whether the ntfy token may be sent to TOPIC. coffer posts the token
 # as a bearer header, so it must never follow a topic URL that a caller's
 # environment chose. The trusted origin is the one in the machine-local
-# ${COFFER_CONFIG_DIR}/ntfy-topic file (operator configuration, mode 600 dir),
+# coffer_anchor_dir/ntfy-topic file (operator configuration, mode 600 dir),
 # never the environment, and it must be https. A COFFER_NTFY_TOPIC on that
 # same origin still gets the token; any other scheme or host does not.
 coffer_ntfy_token_allowed() {
     local topic="$1" topic_file trusted="" origin=""
-    topic_file="${COFFER_CONFIG_DIR:-${HOME}/.config/coffer}/ntfy-topic"
+    topic_file="$(coffer_anchor_dir)/ntfy-topic"
     if [[ -r "$topic_file" ]]; then
         trusted="$(coffer_url_origin "$(tr -d '[:space:]' < "$topic_file")")"
     fi
@@ -113,7 +143,7 @@ coffer_ntfy_urgent() {
     local topic
     topic="$(coffer_ntfy_topic)"
     if [[ -z "$topic" ]]; then
-        echo "coffer: no ntfy topic configured (write the https URL to ${COFFER_CONFIG_DIR:-${HOME}/.config/coffer}/ntfy-topic); alert not sent" >&2
+        echo "coffer: no ntfy topic configured (write the https URL to $(coffer_anchor_dir)/ntfy-topic); alert not sent" >&2
         return 0
     fi
 

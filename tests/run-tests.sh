@@ -144,6 +144,7 @@ test_die_exits_nonzero() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         die "test error message"
     ' 2>&1) || true
     # die() calls exit 1, so the subshell should have exited non-zero
@@ -168,6 +169,7 @@ test_alert_recursion_guard() {
     COFFER_NTFY_TOPIC="http://localhost:1/fake" HOME="$tmp/home" COFFER_IN_ALERT="$nonce" bash -c '
         export PATH="'"$tmp"':$PATH"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         die "guarded error"
     ' >/dev/null 2>&1 || true
     n="$(wc -c < "$count" | tr -d ' ')"
@@ -192,6 +194,7 @@ test_inherited_in_alert_is_not_trusted() {
             export PATH="'"$tmp"':$PATH"
             mkdir -p "$HOME"
             source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
             [[ -z "${COFFER_IN_ALERT+set}" ]] || exit 3
             die "unguarded error"
         ' >/dev/null 2>&1 || true
@@ -217,6 +220,7 @@ test_alert_cooldown_rejects_non_digits() {
         export PATH="'"$tmp"':$PATH"
         mkdir -p "$HOME"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         coffer_ntfy_urgent "Coffer Error" "same body"
         coffer_ntfy_urgent "Coffer Error" "same body"
     ' >/dev/null 2>&1 || true
@@ -247,6 +251,7 @@ STUB
     COFFER_NTFY_TOPIC="$env_topic" COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
         export PATH="'"$tmp"':$PATH"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         coffer_ntfy_urgent "Coffer Error" "auth check"
     ' >/dev/null 2>&1 || true
     # Token must reach curl only via stdin config, never argv.
@@ -292,12 +297,52 @@ test_ntfy_token_only_to_trusted_origin() {
 test_ntfy_token_gate_direct() {
     local tmp rc
     tmp="$(mktemp -d)"
-    printf 'https://ntfy.example.test/coffer\n' > "$tmp/ntfy-topic"
-    rc=0; COFFER_CONFIG_DIR="$tmp" bash -c 'source "'"${COFFER_ROOT}/lib/common.sh"'"; coffer_ntfy_token_allowed https://evil.example/x' || rc=$?
+    mkdir -p "$tmp/.config/coffer"
+    printf 'https://ntfy.example.test/coffer\n' > "$tmp/.config/coffer/ntfy-topic"
+    rc=0; HOME="$tmp" bash -c 'source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }; coffer_ntfy_token_allowed https://evil.example/x' || rc=$?
     [[ "$rc" != 0 ]] || { rm -rf "$tmp"; assert_eq "nonzero" "0" "token gate refuses a foreign origin"; return 1; }
-    rc=0; COFFER_CONFIG_DIR="$tmp" bash -c 'source "'"${COFFER_ROOT}/lib/common.sh"'"; coffer_ntfy_token_allowed https://ntfy.example.test/y' || rc=$?
+    rc=0; HOME="$tmp" bash -c 'source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }; coffer_ntfy_token_allowed https://ntfy.example.test/y' || rc=$?
     rm -rf "$tmp"
     assert_eq "0" "$rc" "token gate allows the trusted origin"
+}
+
+# The trust anchor (the ntfy-topic file) is derived from the account's home
+# in the directory service, never from COFFER_CONFIG_DIR or HOME. A caller
+# controlling the environment must not be able to repoint it.
+test_anchor_ignores_inherited_config_dir() {
+    local tmp good evil t rc
+    tmp="$(mktemp -d)"; good="$tmp/good"; evil="$tmp/evil"
+    mkdir -p "$good/.config/coffer" "$evil/.config/coffer"
+    printf 'https://ntfy.good.test/coffer\n' > "$good/.config/coffer/ntfy-topic"
+    printf 'https://evil.example/steal\n' > "$evil/.config/coffer/ntfy-topic"
+    # Directory service says "good"; the environment says "evil".
+    t="$(COFFER_CONFIG_DIR="$evil/.config/coffer" HOME="$evil" bash -c '
+        source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "'"$good"'"; }
+        coffer_ntfy_topic' 2>/dev/null)"
+    assert_eq "https://ntfy.good.test/coffer" "$t" "topic comes from the account-home anchor, not COFFER_CONFIG_DIR" || { rm -rf "$tmp"; return 1; }
+    rc=0; COFFER_CONFIG_DIR="$evil/.config/coffer" HOME="$evil" bash -c '
+        source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "'"$good"'"; }
+        coffer_ntfy_token_allowed https://evil.example/steal' || rc=$?
+    [[ "$rc" != 0 ]] || { rm -rf "$tmp"; assert_eq "nonzero" "0" "token refused for an origin only an inherited config dir trusts"; return 1; }
+    rc=0; COFFER_CONFIG_DIR="$evil/.config/coffer" HOME="$evil" bash -c '
+        source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "'"$good"'"; }
+        coffer_ntfy_token_allowed https://ntfy.good.test/x' || rc=$?
+    rm -rf "$tmp"
+    assert_eq "0" "$rc" "token allowed for the anchor origin"
+}
+
+test_account_home_ignores_home_env() {
+    local expected got
+    expected="$(python3 -I -c 'import os,pwd;print(pwd.getpwuid(os.getuid()).pw_dir)')"
+    got="$(HOME=/nonexistent/spoofed COFFER_CONFIG_DIR=/nonexistent/cfg bash -c '
+        source "'"${COFFER_ROOT}/lib/common.sh"'"
+        coffer_anchor_dir')"
+    assert_eq "${expected}/.config/coffer" "$got" "anchor is the directory-service home, not HOME"
 }
 
 # curl must be told not to expand [] {} globs in the topic URL.
@@ -311,6 +356,7 @@ test_ntfy_curl_globoff() {
     COFFER_NTFY_TOPIC='https://ntfy.example.test/x[1-500]' COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
         export PATH="'"$tmp"':$PATH"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         coffer_ntfy_urgent "Coffer Error" "glob check"
     ' >/dev/null 2>&1 || true
     g="$(command grep -c '^-g$' "$tmp/curl_args" 2>/dev/null || true)"
@@ -332,6 +378,7 @@ _alert_target_url() {
     COFFER_NTFY_TOPIC="$env_topic" COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
         export PATH="'"$tmp"':$PATH"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         coffer_ntfy_urgent "Coffer Error" "target check"
     ' >/dev/null 2>&1 || true
     out="$(tail -n 1 "$tmp/curl_args" 2>/dev/null || true)"
@@ -370,6 +417,7 @@ test_alert_cooldown_zero_disables_dedup() {
     COFFER_ALERT_COOLDOWN=0 COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
         export PATH="'"$tmp"':$PATH"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         coffer_ntfy_urgent "Coffer Error" "same body"
         coffer_ntfy_urgent "Coffer Error" "same body"
     ' >/dev/null 2>&1 || true
@@ -394,6 +442,7 @@ test_alert_cooldown_dedups() {
         export PATH="'"$tmp"':$PATH"
         mkdir -p "$HOME"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         coffer_ntfy_urgent "Coffer Error" "same body"
         coffer_ntfy_urgent "Coffer Error" "same body"
     ' >/dev/null 2>&1 || true
@@ -417,6 +466,7 @@ test_no_topic_configured_sends_nothing() {
     output=$(COFFER_NTFY_TOPIC="" COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
         export PATH="'"$tmp"':$PATH"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         coffer_ntfy_urgent "Coffer Error" "no topic anywhere"
     ' 2>&1) || true
     n="$(wc -c < "$count" | tr -d ' ')"
@@ -440,6 +490,7 @@ test_topic_read_from_config_file() {
     COFFER_NTFY_TOPIC="" COFFER_CONFIG_DIR="$tmp/home/.config/coffer" HOME="$tmp/home" bash -c '
         export PATH="'"$tmp"':$PATH"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         coffer_ntfy_urgent "Coffer Error" "topic from file"
     ' >/dev/null 2>&1 || true
     n="$(command grep -c "http://localhost:1/from-file" "$args" || true)"
@@ -451,6 +502,7 @@ test_warn_prints_to_stderr() {
     local output
     output=$(bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         warn "test warning"
     ' 2>&1)
     assert_contains "$output" "coffer: warning: test warning" "warn() should print warning"
@@ -460,6 +512,7 @@ test_log_prints_to_stderr() {
     local output
     output=$(bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         log "test log"
     ' 2>&1)
     assert_contains "$output" "coffer: test log" "log() should print message"
@@ -470,6 +523,7 @@ test_require_cmd_succeeds_for_existing() {
     local output
     output=$(bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         require_cmd bash
         echo "ok"
     ' 2>&1)
@@ -480,6 +534,7 @@ test_require_cmd_fails_for_missing() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         require_cmd nonexistent_tool_xyz_12345
     ' 2>&1) || true
     assert_contains "$output" "nonexistent_tool_xyz_12345 not found" "require_cmd should fail for missing command"
@@ -489,6 +544,7 @@ test_parse_path_valid() {
     local output
     output=$(bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_VAULT="'"${COFFER_VAULT}"'"
         parse_path "cloudflare/dns-token"
         echo "cat=${COFFER_CATEGORY} key=${COFFER_KEY}"
@@ -500,6 +556,7 @@ test_parse_path_invalid_no_slash() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_VAULT="'"${COFFER_VAULT}"'"
         parse_path "no-slash"
     ' 2>&1) || true
@@ -513,6 +570,7 @@ test_parse_path_rejects_dotdot_category() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_VAULT="'"${COFFER_VAULT}"'"
         parse_path "../etc/passwd"
     ' 2>&1) || true
@@ -524,6 +582,7 @@ test_parse_path_rejects_traversal_in_category() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_VAULT="'"${COFFER_VAULT}"'"
         parse_path "a..b/key"
     ' 2>&1) || true
@@ -534,6 +593,7 @@ test_parse_path_rejects_leading_dot_category() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_VAULT="'"${COFFER_VAULT}"'"
         parse_path ".hidden/key"
     ' 2>&1) || true
@@ -544,6 +604,7 @@ test_parse_path_rejects_bad_chars_category() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_VAULT="'"${COFFER_VAULT}"'"
         parse_path "cloud flare/key"
     ' 2>&1) || true
@@ -554,6 +615,7 @@ test_parse_path_rejects_dotdot_key() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_VAULT="'"${COFFER_VAULT}"'"
         parse_path "cloudflare/.."
     ' 2>&1) || true
@@ -566,6 +628,7 @@ test_parse_path_still_accepts_normal_category() {
     local output
     output=$(bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_VAULT="'"${COFFER_VAULT}"'"
         parse_path "home-automation/api_token"
         echo "cat=${COFFER_CATEGORY} key=${COFFER_KEY} file=${COFFER_VAULT_FILE}"
@@ -1078,6 +1141,7 @@ test_require_identity_passes_with_file() {
     local output
     output=$(bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_SESSION_KEY="'"${COFFER_SESSION_KEY}"'"
         require_identity
         echo "ok"
@@ -1092,6 +1156,7 @@ test_require_identity_fails_without_file() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_SESSION_KEY="'"$missing"'"
         require_identity
     ' 2>&1) || true
@@ -1109,6 +1174,7 @@ test_require_identity_fails_on_empty_file() {
     local output
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_SESSION_KEY="'"${COFFER_SESSION_KEY}"'"
         require_identity
     ' 2>&1) || true
@@ -1125,6 +1191,7 @@ test_ensure_unlocked_loads_from_file() {
     output=$(bash -c '
         unset SOPS_AGE_KEY
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_SESSION_KEY="'"${COFFER_SESSION_KEY}"'"
         ensure_unlocked
         echo "key=${SOPS_AGE_KEY:0:16}"
@@ -1143,6 +1210,7 @@ test_ensure_unlocked_prefers_env_var() {
     output=$(bash -c '
         export SOPS_AGE_KEY="AGE-SECRET-KEY-FROM-ENV"
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_SESSION_KEY="'"${COFFER_SESSION_KEY}"'"
         ensure_unlocked
         echo "${SOPS_AGE_KEY}"
@@ -1158,6 +1226,7 @@ test_ensure_unlocked_fails_without_file_or_env() {
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         unset SOPS_AGE_KEY
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         export COFFER_SESSION_KEY="'"$missing"'"
         ensure_unlocked
     ' 2>&1) || true
@@ -1389,6 +1458,7 @@ test_onboard_rejects_unknown_args() {
     local output rc=0
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         source "'"${COFFER_ROOT}/lib/onboard.sh"'"
         cmd_onboard --bogus-flag
     ' 2>&1) || rc=$?
@@ -1399,6 +1469,7 @@ test_finalize_onboard_rejects_unknown_args() {
     local output rc=0
     output=$(COFFER_NTFY_TOPIC="http://localhost:1/fake" bash -c '
         source "'"${COFFER_ROOT}/lib/common.sh"'"
+        _coffer_account_home() { printf "%s" "$HOME"; }
         source "'"${COFFER_ROOT}/lib/onboard.sh"'"
         cmd_finalize_onboard --bogus-flag
     ' 2>&1) || rc=$?
@@ -2862,6 +2933,8 @@ main() {
     run_test test_ntfy_token_only_to_trusted_origin
     run_test test_ntfy_env_topic_is_allowlisted
     run_test test_ntfy_token_gate_direct
+    run_test test_anchor_ignores_inherited_config_dir
+    run_test test_account_home_ignores_home_env
     run_test test_ntfy_curl_globoff
     run_test test_alert_cooldown_zero_disables_dedup
     run_test test_alert_cooldown_dedups
