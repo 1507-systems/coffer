@@ -614,13 +614,13 @@ Resolution order, evaluated at alert time:
 
 | Source | Key | Precedence |
 |--------|-----|------------|
-| Machine-local file | `${COFFER_CONFIG_DIR}/ntfy-topic` | the trust anchor; used by default |
+| Machine-local file | `<account home>/.config/coffer/ntfy-topic` | the trust anchor; used by default |
 | Environment | `COFFER_NTFY_TOPIC` | overrides the file only if https and same origin as an https file topic; otherwise ignored with a stderr notice |
 | Neither usable | — | no notification; a line on stderr says so |
 
 The publish token is fetched from the vault at `ntfy/token-pub-coffer` and attached as `Authorization: Bearer`. Neither the token nor the topic is ever written to this repo.
 
-**Threat-model limit:** the trust anchor is the `ntfy-topic` file under `COFFER_CONFIG_DIR` (default `~/.config/coffer`), and `COFFER_CONFIG_DIR` is itself read from the environment. A caller that controls the whole environment (not just `COFFER_NTFY_TOPIC`) can repoint the anchor. Anchoring to the account's home from the directory service is tracked as a follow-up.
+**Threat-model note:** the trust anchor is the `ntfy-topic` file under `<account home>/.config/coffer`, where the account home comes from the directory service (`dscl` on macOS, `getent` elsewhere), never from `COFFER_CONFIG_DIR` or `HOME`. An inherited `COFFER_CONFIG_DIR` or `HOME` therefore cannot repoint the anchor. Residual limits: a caller running as the same account can still write the file itself; `PATH` (for `curl`, `coffer`) and `HOME` for the alert cooldown state are still inherited.
 
 ```bash
 # ntfy notification pattern for all errors (topic supplied at runtime):
@@ -637,7 +637,7 @@ This is integrated into the `die()` function so every fatal error automatically 
 set -euo pipefail
 
 # Empty by default: the topic is deployment data, supplied by the environment
-# or ${COFFER_CONFIG_DIR}/ntfy-topic. Never a literal URL in this repo.
+# or <account home>/.config/coffer/ntfy-topic. Never a literal URL in this repo.
 COFFER_NTFY_TOPIC="${COFFER_NTFY_TOPIC:-}"
 
 # Shared error handler in lib/common.sh:
